@@ -64,6 +64,57 @@ enum L10n {
           "点两次生效 · 给列表里的进程发 SIGTERM")
     }
 
+    // MARK: - Readings and sorting
+
+    static var columnPort: String { t("Port", "端口") }
+    static var columnName: String { t("Name", "名称") }
+    static var columnCPU: String { "CPU" }
+    static var columnGPU: String { "GPU" }
+    static var columnMemory: String { t("Mem", "内存") }
+    static var columnUptime: String { t("Time", "时长") }
+
+    /// What a reading shows when there is none yet (the scan right after
+    /// launch has nothing to compare against) or none to be had.
+    static var noReading: String { "—" }
+
+    static func sortTip(_ column: String, descending: Bool) -> String {
+        t("Sort by \(column) · \(descending ? "largest first" : "smallest first")",
+          "按\(column)排序 · 目前\(descending ? "从大到小" : "从小到大")")
+    }
+
+    static func sortTipActive(_ column: String) -> String {
+        t("Sorted by \(column) · click to reverse", "已按\(column)排序 · 再点一下反向")
+    }
+
+    /// 0.42 → "42%". One saturated core reads 100%, and a busy process can
+    /// pass it (two and a half cores = 250%) — the scale Activity Monitor and
+    /// `top` print.
+    static func percent(_ fraction: Double) -> String {
+        "\(Int((fraction * 100).rounded()))%"
+    }
+
+    /// Compact bytes for a narrow column: 12G / 1.2G / 345M / 12K.
+    static func bytes(_ count: UInt64) -> String {
+        let gigabyte = 1_073_741_824.0
+        let megabyte = 1_048_576.0
+        let kilobyte = 1024.0
+        let value = Double(count)
+        if value >= 10 * gigabyte { return String(format: "%.0fG", value / gigabyte) }
+        if value >= gigabyte { return String(format: "%.1fG", value / gigabyte) }
+        if value >= megabyte { return String(format: "%.0fM", value / megabyte) }
+        if value >= kilobyte { return String(format: "%.0fK", value / kilobyte) }
+        return "\(count)B"
+    }
+
+    /// The three readings on one line: the row tooltip and the CLI both show
+    /// them this way.
+    static func readingLine(_ metrics: ProcessMetrics) -> String {
+        ["CPU " + (metrics.cpu.map(percent) ?? noReading),
+         "GPU " + (metrics.gpu.map(percent) ?? noReading),
+         t("Memory", "内存") + " " + (metrics.memory.map(bytes) ?? noReading)]
+            .joined(separator: " · ")
+    }
+
     static func copyTip(_ port: Int) -> String {
         t("Copy http://localhost:\(port)", "复制 http://localhost:\(port)")
     }
@@ -91,6 +142,7 @@ enum L10n {
         var lines = [entry.displayName]
         lines.append(entry.argv.isEmpty ? entry.command : entry.argv)
         lines.append("pid \(entry.pid) · :\(entry.port) · \(entry.hostSummary)")
+        lines.append(readingLine(entry.metrics))
         if let started = entry.startedAt, let uptime = entry.uptime {
             let stamp = DateFormatter.localizedString(from: started, dateStyle: .short, timeStyle: .medium)
             let elapsed = L10n.uptime(uptime)

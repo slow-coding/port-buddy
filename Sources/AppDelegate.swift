@@ -10,7 +10,7 @@ enum AppInfo {
     static let name = "PortBuddy"
     /// What the Finder, the menus and every message call it.
     static let displayName = "PortBuddy"
-    static let version = "1.0.1"
+    static let version = "1.1.0"
 }
 
 struct Flags {
@@ -18,8 +18,12 @@ struct Flags {
     var appearance: NSAppearance.Name?
     var selftestPort: Int?
     var selftestFilter: String?
+    var selftestSort: SortKey?
     var armPort: Int?
     var filter: String?
+    /// A column to sort by before the panel opens, for screenshots and for a
+    /// fixed default on someone else's machine. "cpu" or "cpu:asc".
+    var sort: (key: SortKey, descending: Bool)?
     var openSettings = false
     var setDefaultHotKey = false
     var debugFrame: String?
@@ -42,6 +46,13 @@ struct Flags {
                 let value = arguments[index + 1]
                 flags.filter = value.lowercased() == "all" ? "" : value
                 index += 1
+            case "--sort" where index + 1 < arguments.count:
+                let parts = arguments[index + 1].lowercased().split(separator: ":")
+                if let key = parts.first.flatMap({ SortKey(rawValue: String($0)) }) {
+                    let descending = parts.count > 1 ? parts[1] != "asc" : key.startsDescending
+                    flags.sort = (key, descending)
+                }
+                index += 1
             case "--debug-frame":
                 // Optional path: when the app is started with `open`, stdout
                 // goes nowhere useful.
@@ -60,6 +71,9 @@ struct Flags {
             case "--selftest-filter" where index + 1 < arguments.count:
                 flags.selftestFilter = arguments[index + 1]
                 index += 1
+            case "--selftest-sort" where index + 1 < arguments.count:
+                flags.selftestSort = SortKey(rawValue: arguments[index + 1].lowercased())
+                index += 1
             default:
                 break
             }
@@ -75,9 +89,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private let hotKeys = HotKeyManager()
     private var settingsWindow: SettingsWindow?
     private let popover = NSPopover()
-    private let panel = PortPanel(frame: NSRect(x: 0, y: 0, width: PortPanel.contentWidth, height: 100))
+    private let panel = PortPanel(frame: NSRect(x: 0, y: 0, width: PanelLayout.width, height: 100))
     private var entries: [PortEntry] = []
-    private var rendered: [PortEntry] = []
     private var scanTimer: Timer?
     private var scanning = false
     private var lastScan = Date.distantPast
@@ -113,6 +126,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             openSettings()
         } else if let name = flags.selftestFilter {
             runFilterSelftest(name: name)
+        } else if let key = flags.selftestSort {
+            runSortSelftest(key: key)
         } else if let port = flags.selftestPort {
             runSelftest(port: port)
         } else if flags.show {
@@ -127,6 +142,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 1.4) { [weak self] in
                     guard let self else { return }
                     self.panel.applyFilter(filter.isEmpty ? nil : filter)
+                    self.renderPanel(self.entries)
+                }
+            }
+            if let sort = flags.sort {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1.4) { [weak self] in
+                    guard let self else { return }
+                    self.panel.applySort(sort.key, descending: sort.descending)
                     self.renderPanel(self.entries)
                 }
             }
@@ -292,7 +314,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         panel.onKill = { [weak self] entry, force in self?.terminate(entry, force: force) }
         panel.onKillAll = { [weak self] in self?.terminateAll() }
         panel.onRefresh = { [weak self] in self?.refresh(minInterval: 0) }
-        panel.onFilterChange = { [weak self] in
+        panel.onViewChange = { [weak self] in
             guard let self else { return }
             self.renderPanel(self.entries)
         }
@@ -348,10 +370,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
                 self.lastScan = Date()
                 self.entries = scanned
                 self.updateStatusItem()
-                // Rebuild rows only when the socket list actually changed:
-                // a rebuild would drop the armed state of a terminate button
-                // that is waiting for its second click.
-                if self.popover.isShown, scanned != self.rendered {
+                // The panel decides for itself whether this needs new rows or
+                // only new numbers: a rebuild would drop the armed state of a
+                // terminate button that is waiting for its second click.
+                if self.popover.isShown {
                     self.renderPanel(scanned)
                 }
             }
@@ -359,9 +381,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     }
 
     private func renderPanel(_ list: [PortEntry]) {
-        rendered = list
         let height = panel.render(list)
-        popover.contentSize = NSSize(width: PortPanel.contentWidth, height: height)
+        popover.contentSize = NSSize(width: PanelLayout.width, height: height)
         reassertPanelFrame(height: height)
     }
 
@@ -371,7 +392,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     /// 而 AppKit 不是每次都把它摆回去。平时这一条是空操作；窗口尺寸与预期不符时不猜。
     private func reassertPanelFrame(height: CGFloat) {
         guard let sv = panel.superview else { return }
-        let w = PortPanel.contentWidth
+        let w = PanelLayout.width
         let inset = max(0, (sv.bounds.width - w) / 2)
         guard inset > 0,
               abs(sv.bounds.height - (height + inset * 2)) < 1 else { return }
@@ -468,6 +489,113 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
                     exit(pass ? 0 : 1)
                 }
             }
+        }
+    }
+
+    /// Opens the popover, clicks the real sort label in the bar, and checks
+    /// the rows come out in that order. The readings need two scans before
+    /// they have anything to compare, so it forces two first.
+    private func runSortSelftest(key: SortKey) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
+            guard let self else { return }
+            self.refresh(minInterval: 0)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) {
+                self.refresh(minInterval: 0)
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
+                    self.showPopover()
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
+                        guard let cell = self.panel.sortCell(for: key) else {
+                            print("selftest-sort: no sort label for \(key.rawValue) — FAIL")
+                            fflush(stdout)
+                            exit(3)
+                        }
+                        cell.performClick(nil)
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+                            let descending = self.panel.sortDescending
+                            let shown = self.panel.visible.map { $0.port }
+                            let want = self.expectedOrder(by: key, descending: descending)
+                            let pass = self.panel.sortKey == key && !shown.isEmpty && shown == want
+                            let preview = self.panel.visible
+                                .map { entry in "\(entry.port) \(entry.displayName) cpu \(self.reading(entry, by: .cpu)) "
+                                              + "gpu \(self.reading(entry, by: .gpu)) mem \(self.reading(entry, by: .memory))" }
+                                .joined(separator: " | ")
+                            print("selftest-sort: \(shown.count) rows by \(key.rawValue) "
+                                  + "\(descending ? "desc" : "asc") — order \(shown == want ? "matches" : "differs")")
+                            print("selftest-sort: \(preview)")
+                            // Rows in port order cannot move, so from here a
+                            // rebuild is a rebuild for no reason: scan once
+                            // more and look at whether the row views survived
+                            // and their numbers moved.
+                            self.panel.applySort(.port, descending: false)
+                            self.renderPanel(self.entries)
+                            let watched = self.panel.visible
+                                .max { ($0.metrics.cpu ?? -1) < ($1.metrics.cpu ?? -1) }
+                            let watchedKey = watched.flatMap { self.panel.rowIdentity(port: $0.port) }
+                            let watchedCPU = watched?.metrics.cpu
+                            self.refresh(minInterval: 0)
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
+                                let after = self.panel.visible.first { $0.port == watched?.port }
+                                let afterKey = after.flatMap { self.panel.rowIdentity(port: $0.port) }
+                                let kept = watchedKey != nil && watchedKey == afterKey
+                                let moved = watchedCPU != after?.metrics.cpu
+                                let busy = (watchedCPU ?? 0) > 0.05
+                                let ok = pass && kept && (!busy || moved)
+                                print("selftest-sort: after a scan the row is \(kept ? "the same view" : "a new view") "
+                                      + "— its CPU went \((watchedCPU.map(L10n.percent) ?? "—")) → \((after?.metrics.cpu.map(L10n.percent)) ?? "—")")
+                                print("selftest-sort: \(ok ? "OK" : "FAIL")")
+                                fflush(stdout)
+                                exit(ok ? 0 : 1)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// What the order should be, computed here rather than asked of the panel:
+    /// the point of the check is to catch the click wiring the wrong column to
+    /// the wrong key, and a panel that agreed with itself would hide that.
+    private func expectedOrder(by key: SortKey, descending: Bool) -> [Int] {
+        entries.filter { !$0.isSystem }.sorted { first, second in
+            let result: ComparisonResult
+            switch key {
+            case .port:
+                result = first.port == second.port ? .orderedSame
+                         : (first.port < second.port ? .orderedAscending : .orderedDescending)
+            case .name:
+                result = first.displayName.localizedStandardCompare(second.displayName)
+            case .cpu:
+                result = order(first.metrics.cpu, second.metrics.cpu)
+            case .gpu:
+                result = order(first.metrics.gpu, second.metrics.gpu)
+            case .memory:
+                result = order(first.metrics.memory.map(Double.init), second.metrics.memory.map(Double.init))
+            case .uptime:
+                result = order(first.uptime, second.uptime)
+            }
+            if result == .orderedSame { return first.port < second.port }
+            return descending ? result == .orderedDescending : result == .orderedAscending
+        }.map { $0.port }
+    }
+
+    private func order(_ first: Double?, _ second: Double?) -> ComparisonResult {
+        let a = first ?? -1
+        let b = second ?? -1
+        if a == b { return .orderedSame }
+        return a < b ? .orderedAscending : .orderedDescending
+    }
+
+    /// One reading as the panel prints it — what the sort self-test prints, so
+    /// the numbers can be held against `top`.
+    private func reading(_ entry: PortEntry, by key: SortKey) -> String {
+        switch key {
+        case .cpu: return entry.metrics.cpu.map(L10n.percent) ?? L10n.noReading
+        case .gpu: return entry.metrics.gpu.map(L10n.percent) ?? L10n.noReading
+        case .memory: return entry.metrics.memory.map(L10n.bytes) ?? L10n.noReading
+        case .uptime: return entry.uptime.map(L10n.uptime) ?? L10n.noReading
+        case .port: return String(entry.port)
+        case .name: return entry.displayName
         }
     }
 

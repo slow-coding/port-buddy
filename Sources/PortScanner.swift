@@ -18,6 +18,9 @@ struct PortEntry: Hashable {
     let startedAt: Date?
     let port: Int
     let hosts: Set<String>
+    /// CPU / GPU / memory as of the last scan. Unknown for anything this user
+    /// does not own, and for the first scan after launch.
+    var metrics: ProcessMetrics = .unknown
 
     var isOwn: Bool { uid == getuid() }
 
@@ -75,6 +78,12 @@ struct PortEntry: Hashable {
         PortEntry(pid: pid, command: command, argv: argv, uid: uid, path: path,
                   cwd: cwd, startedAt: startedAt, port: port, hosts: hosts)
     }
+
+    func measuring(_ metrics: ProcessMetrics) -> PortEntry {
+        var copy = self
+        copy.metrics = metrics
+        return copy
+    }
 }
 
 enum PortScanner {
@@ -83,6 +92,7 @@ enum PortScanner {
         var entries = parse(lsofOutput())
         let pids = Set(entries.map { $0.pid })
         let argv = commandLines(for: pids)
+        let metrics = ProcessMetricsSampler.sample(pids: pids)
         var cwds: [pid_t: String] = [:]
         var starts: [pid_t: Date?] = [:]
         entries = entries.map { entry in
@@ -101,6 +111,7 @@ enum PortScanner {
                 starts[entry.pid] = started
             }
             return entry.adding(argv: argv[entry.pid] ?? "", cwd: cwd, startedAt: started)
+                .measuring(metrics[entry.pid] ?? .unknown)
         }
         return sort(entries)
     }
@@ -128,7 +139,7 @@ enum PortScanner {
     // MARK: - lsof
 
     private static func lsofOutput() -> String {
-        run("/usr/sbin/lsof", ["-nP", "-iTCP", "-sTCP:LISTEN", "-Fpcun"])
+        runTool("/usr/sbin/lsof", ["-nP", "-iTCP", "-sTCP:LISTEN", "-Fpcun"])
     }
 
     /// lsof `-F` output is one field per line: p = pid, c = command,
@@ -196,7 +207,7 @@ enum PortScanner {
     private static func commandLines(for pids: Set<pid_t>) -> [pid_t: String] {
         guard !pids.isEmpty else { return [:] }
         let list = pids.map(String.init).sorted().joined(separator: ",")
-        let output = run("/bin/ps", ["-o", "pid=,command=", "-p", list])
+        let output = runTool("/bin/ps", ["-o", "pid=,command=", "-p", list])
         var commands: [pid_t: String] = [:]
         for line in output.split(separator: "\n") {
             let trimmed = line.drop { $0 == " " }
@@ -236,7 +247,9 @@ enum PortScanner {
         }
     }
 
-    private static func run(_ tool: String, _ arguments: [String]) -> String {
+    /// Runs a tool and returns its stdout. Shared with ProcessMetrics, which
+    /// reads the GPU registry through `ioreg`.
+    static func runTool(_ tool: String, _ arguments: [String]) -> String {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: tool)
         process.arguments = arguments

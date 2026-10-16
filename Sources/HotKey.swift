@@ -103,10 +103,26 @@ enum Settings {
     private static let displayKey = "hotKeyDisplay"
 
     private static let appearanceKey = "appearance"
+    private static let sortKeyKey = "panelSortKey"
+    private static let sortDescendingKey = "panelSortDescending"
 
     static var appearance: AppAppearance {
         get { AppAppearance(rawValue: UserDefaults.standard.string(forKey: appearanceKey) ?? "") ?? .system }
         set { UserDefaults.standard.set(newValue.rawValue, forKey: appearanceKey) }
+    }
+
+    /// What the panel's rows are ordered by. Not session state: if you want
+    /// the list by CPU, you want it that way every time you open it.
+    static var sortKey: SortKey {
+        get { SortKey(rawValue: UserDefaults.standard.string(forKey: sortKeyKey) ?? "") ?? .uptime }
+        set { UserDefaults.standard.set(newValue.rawValue, forKey: sortKeyKey) }
+    }
+
+    /// Default true: longest running first, which is how the panel has always
+    /// ordered its rows.
+    static var sortDescending: Bool {
+        get { UserDefaults.standard.object(forKey: sortDescendingKey) as? Bool ?? true }
+        set { UserDefaults.standard.set(newValue, forKey: sortDescendingKey) }
     }
 
     static var hotKey: HotKey {

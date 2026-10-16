@@ -1,14 +1,15 @@
 # PortBuddy
 
 A tiny macOS menu bar app that shows which TCP ports your own processes are
-listening on — named by the project or app behind each one — and terminates
-what you point at. It replaces typing `lsof -i :3000` and then `kill`.
+listening on — named by the project or app behind each one, with what that
+process is using right now (CPU, GPU, memory) — and terminates what you point
+at. It replaces typing `lsof -i :3000` and then `kill`.
 
 **[中文说明在这里](README.zh-CN.md)**
 
 <p>
-  <img src="docs/panel-dark.png" width="330" alt="PortBuddy panel, dark appearance">
-  <img src="docs/panel-confirm.png" width="330" alt="Filtered to one project, with a terminate button waiting for its second click">
+  <img src="docs/panel-dark.png" width="440" alt="PortBuddy panel, dark appearance">
+  <img src="docs/panel-confirm.png" width="440" alt="Filtered to one project, with a terminate button waiting for its second click">
 </p>
 
 <p>
@@ -19,9 +20,17 @@ The interface is bilingual: it follows the system language (English or Chinese).
 
 ## What you get
 
-- **Longest running first.** Rows are ordered by how long the process has been
-  up, not by port number: the server you started three days ago sits at the top
-  where you will find it, the one from a minute ago at the bottom.
+- **What every process is using right now.** Each row carries CPU, GPU and
+  memory. CPU and GPU are per cent of one core and of the whole GPU — a process
+  can pass 100% on either — and memory is the physical footprint, the number
+  Activity Monitor prints. Both time readings come from counters that only
+  grow, so the first scan after launch has nothing to compare against and shows
+  `—` for one refresh.
+- **Click a column name to sort by it.** CPU, GPU, memory, running time, port
+  and name all sort; click the one already active to turn the order around. The
+  choice is remembered, so the panel opens the way you left it. Default: longest
+  running first — the server you started three days ago sits at the top where
+  you will find it, the one from a minute ago at the bottom.
 - **Every port your own processes are listening on**, named by the project
   folder or app behind it — `shop-web`, `api`, `Docker` — instead of a bare
   `python3.14`. The name comes from the `.app` bundle the process lives in,
@@ -39,8 +48,8 @@ The interface is bilingual: it follows the system language (English or Chinese).
   seconds.
 - **Terminate all (全部终止)**: the same two-step, applied to every row on
   screen — so with a filter active, to that project.
-- **How long each process has been up** sits at the end of the row (`1h2m`,
-  `4m`).
+- **How long each process has been up** has its own column (`1h2m`, `4m`),
+  right before the terminate button.
 - **A global hot key** (gear icon or right-click → Settings) opens the panel
   from anywhere. The panel deliberately does **not** take keyboard focus: it
   never pulls you out of what you were typing. Settings also carries the
@@ -77,6 +86,7 @@ To start it at login: System Settings → General → Login Items → add PortBu
 | Hot key from Settings | Same panel, from anywhere in macOS |
 | Popup in the header | Filter the list to one project or app |
 | Click a row's name | Same filter, from the row itself; click it again to clear |
+| Click a column name (CPU / GPU / 内存 / 时长 …) | Sort by it; click again to reverse |
 | **终止 / Terminate** | Arms, second click sends `SIGTERM` |
 | ⌥ + second click | Sends `SIGKILL` instead |
 | **全部终止 / Terminate all** | Arms, second click terminates every row on screen |
@@ -104,8 +114,13 @@ PortBuddy --version
 reports sockets held by system daemons:
 
 ```json
-{"port":3000,"pid":40042,"name":"website","command":"python3.14","argv":"python3 -m http.server 3000","cwd":"/Users/me/demo/website","path":"/opt/homebrew/bin/python3.14","uid":501,"system":false,"hosts":["127.0.0.1"]}
+{"port":3000,"pid":40042,"name":"website","command":"python3.14","argv":"python3 -m http.server 3000","cwd":"/Users/me/demo/website","path":"/opt/homebrew/bin/python3.14","uid":501,"system":false,"hosts":["127.0.0.1"],"cpu":12.5,"gpu":0.0,"memory":24805376}
 ```
+
+`cpu` and `gpu` are per cent of one core and of the whole GPU; `memory` is the
+physical footprint in bytes. One run of `--json` sees each counter only once,
+so `cpu` and `gpu` are `null` there — they need two scans, which is what the
+panel does while it is running.
 
 ## What it does not do
 
@@ -116,7 +131,11 @@ reports sockets held by system daemons:
   be signalled; nothing is ever escalated.
 - **No background service.** The hot key is Carbon's `RegisterEventHotKey`,
   which needs no Accessibility permission.
-- **No history, no logging, no metrics, no network.**
+- **No history, no logging, no network.**
+- **No disk or network I/O per process.** CPU, GPU and memory only.
+- **Per-process GPU time comes from the Apple Silicon graphics driver** (its
+  per-client registry entries). On a Mac whose driver does not publish it, the
+  GPU column reads `—` rather than `0%`.
 
 ## How it works
 
@@ -129,6 +148,12 @@ reports sockets held by system daemons:
   home, `/`, temp — are skipped on purpose.
 - The filter groups rows by that name; the running time comes from
   `proc_pidinfo(PROC_PIDTBSDINFO)` (start time of the process).
+- CPU time and memory come from `proc_pid_rusage()`: the kernel reports the
+  physical footprint directly, and CPU time as a counter that only grows, so the
+  panel shows the difference between two scans over the time between them. GPU
+  time comes from the same kind of counter, read per process out of the
+  graphics driver's registry entries (`ioreg`, class `AGXDeviceUserClient`, key
+  `accumulatedGPUTime`).
 - Termination is `kill(pid, SIGTERM)` or `SIGKILL`, and only ever for processes
   you own that do not live under `/System`, `/usr/libexec`, `/usr/sbin`, `/usr/bin`.
 
@@ -144,8 +169,9 @@ make dmg      # build/PortBuddy-<version>.dmg (app + Applications link)
 make clean
 ```
 
-Layout: `Sources/PortScanner.swift` (socket table → rows), `Sources/PortPanel.swift`
-(popover content, filter and the two-step terminate button), `Sources/PortGlyph.swift`
+Layout: `Sources/PortScanner.swift` (socket table → rows), `Sources/ProcessMetrics.swift`
+(what each process is using), `Sources/PortPanel.swift`
+(popover content, filter, sort bar and the two-step terminate button), `Sources/PortGlyph.swift`
 (the mark, in the menu bar and on the app icon), `Sources/AppDelegate.swift`
 (status item, refresh, actions), `Sources/CLI.swift`, `Sources/L10n.swift`.
 
@@ -156,6 +182,10 @@ tested:
 # opens the popover, clicks the real terminate button twice, checks the socket is gone
 python3 -m http.server 8611 &
 ./build/PortBuddy.app/Contents/MacOS/PortBuddy --selftest-click 8611
+
+# opens the popover, clicks the real column label, checks the rows came out in
+# that order and that a refresh updates the numbers without rebuilding the rows
+./build/PortBuddy.app/Contents/MacOS/PortBuddy --selftest-sort cpu
 ```
 
 The settings window and the hot key are on the same footing:
@@ -169,7 +199,7 @@ Screenshots come from the same door:
 
 ```
 ./build/PortBuddy.app/Contents/MacOS/PortBuddy --show --debug-frame /tmp/f.txt \
-    --appearance dark --arm 3000 --filter website
+    --appearance dark --arm 3000 --filter website --sort cpu
 # writes the popover's window id to /tmp/f.txt
 screencapture -x -l <window-id> panel.png
 ```

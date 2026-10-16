@@ -24,7 +24,8 @@ enum CLI {
         }
 
         let guiFlags = ["--show", "--appearance", "--selftest-click", "--selftest-filter",
-                        "--debug-frame", "--arm", "--filter", "--settings", "--hotkey"]
+                        "--selftest-sort", "--debug-frame", "--arm", "--filter", "--sort",
+                        "--settings", "--hotkey"]
         if args.contains(where: { guiFlags.contains($0) }) { return nil }
 
         FileHandle.standardError.write(Data("\(AppInfo.name): unknown argument \(args[0])\n".utf8))
@@ -47,6 +48,13 @@ enum CLI {
                 "\"system\":\(entry.isSystem)",
                 "\"started\":\(entry.startedAt.map { Int($0.timeIntervalSince1970) } ?? 0)",
                 "\"uptime\":\(entry.uptime.map { Int($0) } ?? 0)",
+                // cpu / gpu are per cent of one core and of the whole GPU;
+                // null = no reading (another user's process, or the scan
+                // right after launch). memory is the physical footprint in
+                // bytes, the number Activity Monitor shows.
+                "\"cpu\":\(entry.metrics.cpu.map { String(format: "%.1f", $0 * 100) } ?? "null")",
+                "\"gpu\":\(entry.metrics.gpu.map { String(format: "%.1f", $0 * 100) } ?? "null")",
+                "\"memory\":\(entry.metrics.memory.map(String.init) ?? "null")",
                 "\"hosts\":[\(entry.hosts.sorted().map(quote).joined(separator: ","))]",
             ]
             print("{\(fields.joined(separator: ","))}")
@@ -115,6 +123,8 @@ enum CLI {
         Options for the app itself:
           --show                open the panel on launch
           --appearance <light|dark>   force an appearance
+          --sort <column>       order the rows by port, name, cpu, gpu, memory
+                                or uptime (add ":asc" to flip the direction)
         """)
     }
 
