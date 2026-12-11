@@ -104,6 +104,15 @@ enum Settings {
 
     private static let appearanceKey = "appearance"
 
+    /// How the aggregated rows are ordered. Survives launches: which end of
+    /// the list you want is a habit, not a per-session decision.
+    private static let sortKey = "sortMode"
+
+    static var sortMode: SortMode {
+        get { SortMode(storage: UserDefaults.standard.string(forKey: sortKey) ?? "") ?? .standard }
+        set { UserDefaults.standard.set(newValue.storage, forKey: sortKey) }
+    }
+
     static var appearance: AppAppearance {
         get { AppAppearance(rawValue: UserDefaults.standard.string(forKey: appearanceKey) ?? "") ?? .system }
         set { UserDefaults.standard.set(newValue.rawValue, forKey: appearanceKey) }

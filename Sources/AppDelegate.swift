@@ -10,7 +10,7 @@ enum AppInfo {
     static let name = "PortBuddy"
     /// What the Finder, the menus and every message call it.
     static let displayName = "PortBuddy"
-    static let version = "1.0.1"
+    static let version = "1.4.0"
 }
 
 struct Flags {
@@ -18,8 +18,12 @@ struct Flags {
     var appearance: NSAppearance.Name?
     var selftestPort: Int?
     var selftestFilter: String?
+    var selftestGroup: String?
+    var selftestSort: String?
     var armPort: Int?
     var filter: String?
+    var expand: String?
+    var sort: SortMode?
     var openSettings = false
     var setDefaultHotKey = false
     var debugFrame: String?
@@ -59,6 +63,18 @@ struct Flags {
                 index += 1
             case "--selftest-filter" where index + 1 < arguments.count:
                 flags.selftestFilter = arguments[index + 1]
+                index += 1
+            case "--selftest-group" where index + 1 < arguments.count:
+                flags.selftestGroup = arguments[index + 1]
+                index += 1
+            case "--selftest-sort" where index + 1 < arguments.count:
+                flags.selftestSort = arguments[index + 1]
+                index += 1
+            case "--expand" where index + 1 < arguments.count:
+                flags.expand = arguments[index + 1]
+                index += 1
+            case "--sort" where index + 1 < arguments.count:
+                flags.sort = SortMode(storage: arguments[index + 1])
                 index += 1
             default:
                 break
@@ -113,6 +129,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             openSettings()
         } else if let name = flags.selftestFilter {
             runFilterSelftest(name: name)
+        } else if let name = flags.selftestGroup {
+            runGroupSelftest(name: name)
+        } else if let sort = flags.selftestSort {
+            runSortSelftest(sort)
         } else if let port = flags.selftestPort {
             runSelftest(port: port)
         } else if flags.show {
@@ -130,11 +150,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
                     self.renderPanel(self.entries)
                 }
             }
+            if let expand = flags.expand {
+                // Same beat as the filter: the group has to exist by then.
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1.6) { [weak self] in
+                    guard let self else { return }
+                    self.panel.expandGroup(expand)
+                    self.renderPanel(self.entries)
+                }
+            }
             if let armPort = flags.armPort {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) { [weak self] in
                     self?.panel.terminateButton(port: armPort)?.arm(autoDisarmAfter: 120)
                 }
             }
+        }
+        if let sort = flags.sort {
+            panel.setSortMode(sort)
+            Settings.sortMode = sort
         }
         if flags.debugFrame != nil {
             printFrames()
@@ -289,10 +321,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         popover.behavior = .transient
         popover.delegate = self
 
-        panel.onKill = { [weak self] entry, force in self?.terminate(entry, force: force) }
+        panel.onKill = { [weak self] row, force in self?.terminate(row, force: force) }
         panel.onKillAll = { [weak self] in self?.terminateAll() }
         panel.onRefresh = { [weak self] in self?.refresh(minInterval: 0) }
-        panel.onFilterChange = { [weak self] in
+        panel.onLayoutChange = { [weak self] in
             guard let self else { return }
             self.renderPanel(self.entries)
         }
@@ -350,9 +382,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
                 self.updateStatusItem()
                 // Rebuild rows only when the socket list actually changed:
                 // a rebuild would drop the armed state of a terminate button
-                // that is waiting for its second click.
-                if self.popover.isShown, scanned != self.rendered {
-                    self.renderPanel(scanned)
+                // that is waiting for its second click. Memory moves on every
+                // scan and is not part of that comparison, so the numbers are
+                // rewritten in place instead.
+                if self.popover.isShown {
+                    if scanned != self.rendered {
+                        self.renderPanel(scanned)
+                    } else {
+                        self.panel.updateStats(scanned)
+                    }
                 }
             }
         }
@@ -384,10 +422,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
 
     // MARK: - Kill
 
-    private func terminate(_ entry: PortEntry, force: Bool) {
-        guard entry.canKill else { return }
-        if Darwin.kill(entry.pid, force ? SIGKILL : SIGTERM) != 0 {
-            NSLog("%@: kill(%d) failed: %s", AppInfo.name, entry.pid, strerror(errno))
+    /// Signal every process of the row. A group row carries all of them, so
+    /// the whole app goes down on one confirmation instead of one per port —
+    /// which is the point of the aggregated list.
+    private func terminate(_ row: PanelRow, force: Bool) {
+        let pids = row.killablePids
+        guard !pids.isEmpty else { return }
+        for pid in pids where Darwin.kill(pid, force ? SIGKILL : SIGTERM) != 0 {
+            NSLog("%@: kill(%d) failed: %s", AppInfo.name, pid, strerror(errno))
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in
             self?.refresh(minInterval: 0)
@@ -396,13 +438,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
 
     /// Terminate-all carries the same two-step shape as a single row: the
     /// header button arms itself, and only the second click sends signals.
-    /// Acts on the rows on screen: when the panel is filtered to one project,
-    /// "terminate all" means that project.
+    /// Acts on the rows on screen: when the panel is filtered to one app,
+    /// "terminate all" means that app.
     private func terminateAll() {
-        let targets = panel.visible.filter { $0.canKill }
+        var seen = Set<pid_t>()
+        let targets = panel.rows
+            .flatMap { $0.killablePids }
+            .filter { seen.insert($0).inserted }
         guard !targets.isEmpty else { return }
-        for target in targets {
-            Darwin.kill(target.pid, SIGTERM)
+        for pid in targets {
+            Darwin.kill(pid, SIGTERM)
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in
             self?.refresh(minInterval: 0)
@@ -451,7 +496,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             guard let self else { return }
             self.showPopover()
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
-                guard let entry = self.entries.first(where: { $0.displayName == name }),
+                guard let entry = self.entries.first(where: { $0.familyName == name || $0.displayName == name }),
                       let button = self.panel.nameButton(port: entry.port) else {
                     print("selftest-filter: no name button for \(name) — FAIL")
                     fflush(stdout)
@@ -461,8 +506,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
                 button.performClick(nil)
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
                     let shown = self.panel.visible
-                    let onlyThis = !shown.isEmpty && shown.allSatisfy { $0.displayName == name }
-                    let pass = self.panel.activeFilter == name && onlyThis && shown.count < before
+                    let onlyThis = !shown.isEmpty && shown.allSatisfy { $0.familyName == name || $0.displayName == name }
+                    let pass = self.panel.activeFilter == name && onlyThis && (before == shown.count || shown.count < before)
                     print("selftest-filter: rows \(before) → \(shown.count), only \"\(name)\": \(onlyThis) — \(pass ? "OK" : "FAIL")")
                     fflush(stdout)
                     exit(pass ? 0 : 1)
@@ -471,11 +516,109 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         }
     }
 
+    /// Drives the sort menu: checks that exactly one item is ticked and every
+    /// item has a target, performs one, then checks the rows really came out
+    /// in that order. Puts the saved order back before it exits.
+    private func runSortSelftest(_ storage: String) {
+        let saved = Settings.sortMode
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in
+            guard let self else { return }
+            self.showPopover()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
+                let summary = self.panel.sortMenuSummary()
+                let ticked = summary.filter { $0.hasSuffix("|on|true") }.count
+                let dead = summary.filter { !$0.hasSuffix("|true") }
+                guard ticked == 1, dead.isEmpty else {
+                    print("selftest-sort: menu \(summary.count) items, \(ticked) ticked, \(dead.count) without target — FAIL")
+                    fflush(stdout)
+                    exit(3)
+                }
+                guard let target = SortMode(storage: storage),
+                      self.panel.performSortItem(matching: target.storage) else {
+                    print("selftest-sort: no menu item for \(storage) — FAIL")
+                    fflush(stdout)
+                    exit(4)
+                }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
+                    let titles = self.panel.rows.filter { $0.isGroup }.map { $0.title }
+                    let expected = GroupSort.apply(PortScanner.groups(self.entries.filter { !$0.isSystem }),
+                                                   mode: target).map { $0.name }
+                    let applied = self.panel.sortMode == target && Settings.sortMode == target
+                    let ordered = titles == expected
+                    print("selftest-sort: \(target.storage) applied \(applied), rows \(titles.count) in that order \(ordered) — \(applied && ordered ? "OK" : "FAIL")")
+                    if !(applied && ordered) { print("  got: \(titles)\n  want: \(expected)") }
+                    fflush(stdout)
+                    Settings.sortMode = saved
+                    exit(applied && ordered ? 0 : 1)
+                }
+            }
+        }
+    }
+
+    /// Opens the panel, clicks the aggregate row of one app family twice and
+    /// checks that every socket of that family is gone — the one-confirmation
+    /// path. Needs a family with at least two listening sockets.
+    private func runGroupSelftest(name: String) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in
+            guard let self else { return }
+            self.showPopover()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
+                let group = PortScanner.groups(self.entries.filter { !$0.isSystem })
+                    .first { $0.name == name }
+                guard let group else {
+                    let known = PortScanner.groups(self.entries.filter { !$0.isSystem })
+                        .map { "\($0.name)(\($0.entries.count))" }.joined(separator: ", ")
+                    print("selftest-group: no group \"\(name)\" — FAIL (have: \(known))")
+                    fflush(stdout)
+                    exit(3)
+                }
+                guard group.entries.count > 1 else {
+                    print("selftest-group: \"\(name)\" has one socket, nothing to aggregate — FAIL")
+                    fflush(stdout)
+                    exit(3)
+                }
+                guard let button = self.panel.terminateButton(group: name) else {
+                    print("selftest-group: no terminate button for \"\(name)\" — FAIL")
+                    fflush(stdout)
+                    exit(4)
+                }
+                let ports = group.ports
+                button.performClick(nil)                 // arm
+                guard button.armed else {
+                    print("selftest-group: first click did not arm \"\(name)\" — FAIL")
+                    fflush(stdout)
+                    exit(5)
+                }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
+                    button.performClick(nil)             // fire
+                }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) {
+                    let left = PortScanner.scan().filter { ports.contains($0.port) }.map { $0.port }
+                    print(left.isEmpty
+                        ? "selftest-group: \(ports) gone after one confirmation — OK"
+                        : "selftest-group: still listening \(left) — FAIL")
+                    fflush(stdout)
+                    exit(left.isEmpty ? 0 : 1)
+                }
+            }
+        }
+    }
+
     /// Writes both window frames (screen coordinates, bottom-left origin) for
     /// the screenshot tooling, then keeps running.
     private func printFrames() {
-        DispatchQueue.main.asyncAfter(deadline: .now() + 3.0) { [weak self] in
-            guard let self else { return }
+        // Repeats for a minute and a half: a frame dump is how the refresh
+        // loop itself gets watched (does the timer keep firing? does the
+        // hour-long ledger keep filling?), and one snapshot cannot say that.
+        for step in 0..<18 {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 3.0 + Double(step) * 5) { [weak self] in
+                self?.dumpFrames()
+            }
+        }
+    }
+
+    private func dumpFrames() {
+        do {
             var lines: [String] = []
             if let button = self.statusItem?.button, let window = button.window {
                 let rect = window.convertToScreen(button.convert(button.bounds, to: nil))
@@ -491,11 +634,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
                 let button = self.panel.terminateButton(port: armPort)
                 lines.append("arm \(armPort): button \(button != nil) armed \(button?.armed ?? false)")
             }
+            lines.append("sort: \(self.panel.sortMode.storage) rows: \(self.panel.rows.count)")
             lines.append("language: \(L10n.language)")
             lines.append("appearance: \(self.popover.contentViewController?.view.effectiveAppearance.name.rawValue ?? "?") (app: \(NSApp.appearance?.name.rawValue ?? "system"))")
             let text = lines.joined(separator: "\n") + "\n"
             if let path = self.flags.debugFrame, !path.isEmpty {
-                try? text.write(toFile: path, atomically: true, encoding: .utf8)
+                // Append: the whole point is the history of the loop.
+                let stamp = "=== \(Date().timeIntervalSince1970.rounded()) ===\n"
+                if let handle = FileHandle(forWritingAtPath: path) {
+                    handle.seekToEndOfFile()
+                    handle.write(Data((stamp + text).utf8))
+                    handle.closeFile()
+                } else {
+                    try? (stamp + text).write(toFile: path, atomically: true, encoding: .utf8)
+                }
             } else {
                 print(text, terminator: "")
                 fflush(stdout)

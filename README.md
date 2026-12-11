@@ -7,8 +7,8 @@ what you point at. It replaces typing `lsof -i :3000` and then `kill`.
 **[中文说明在这里](README.zh-CN.md)**
 
 <p>
-  <img src="docs/panel-dark.png" width="330" alt="PortBuddy panel, dark appearance">
-  <img src="docs/panel-confirm.png" width="330" alt="Filtered to one project, with a terminate button waiting for its second click">
+  <img src="docs/panel-dark.png" width="360" alt="PortBuddy panel, dark appearance: one row per app, cost column, totals">
+  <img src="docs/panel-confirm.png" width="360" alt="Filtered to Google Chrome, with the aggregate's terminate button waiting for its second click">
 </p>
 
 <p>
@@ -19,28 +19,49 @@ The interface is bilingual: it follows the system language (English or Chinese).
 
 ## What you get
 
-- **Longest running first.** Rows are ordered by how long the process has been
-  up, not by port number: the server you started three days ago sits at the top
-  where you will find it, the one from a minute ago at the bottom.
-- **Every port your own processes are listening on**, named by the project
-  folder or app behind it — `shop-web`, `api`, `Docker` — instead of a bare
-  `python3.14`. The name comes from the `.app` bundle the process lives in,
-  else the directory it was started from, else the binary name.
-- **A filter for one project at a time.** One dev server per port means the same
-  project shows up several times. Click a row's name to narrow the list to it —
-  click that name again, or pick **全部 / All** in the header popup, to clear it.
-  The popup carries the count per group. The filter lives as long as the app is
-  running; a fresh launch starts with everything.
+- **The culprits are on top.** Rows are ordered by energy used over the last
+  hour first, CPU share now as the tie-break, memory after that — so the app
+  that has been eating the battery all morning sits above the one that just
+  spiked for a second. The ⇅ button in the header orders the list every other
+  way — least energy, longest running, newest, most memory, most ports, name,
+  port number, each in both directions — and the choice is remembered across
+  launches. Ties fall back to the name, so two quiet apps never trade places
+  between refreshes.
+- **One row per app, not per port.** Every socket your own processes listen on
+  is folded into the app behind it — `shop-web`, `api`, `Google Chrome` — with
+  a count in front (`▸ 4`). Click the count to open the app into one row per
+  port; click it again to fold it back. The name comes from the folder the
+  process was started in, else the `.app` bundle it lives in, else the binary
+  name. Chrome's per-renderer and GPU helpers carry their own sockets but no
+  one thinks of them as separate things, so they land in the same group.
+- **A filter for one app at a time.** Click a row's name to narrow the list to
+  it — click that name again, or pick **全部 / All** in the header popup, to
+  clear it. The popup carries the socket count per app. The filter lives as
+  long as the app is running; a fresh launch starts with everything.
 - **System daemons are not listed at all.** ControlCenter, rapportd and the rest
   cannot be terminated without root, so they never take up a row.
+- **Energy, CPU and memory, per app and in total.** The right of each app row
+  is what it cost over the last hour (`0.2 Wh`), what it costs right now
+  (`94%` of one core) and what it holds (`1.9 G`) — every process of it added
+  up; one socket's row shows its own uptime instead. The line under the list
+  adds the visible rows up (energy, CPU, memory, how many apps and ports), so
+  "these two apps have used 3.4 Wh and hold 3.6 GB" is a number you can act on.
+- **The whole machine and the battery.** The second footer line is what the
+  power management controller reports: the machine's own draw right now
+  (`machine 47 W`) and the battery — percentage plus what it is taking while
+  charging (`battery 24% · charging 3.8 W`), what it is giving while on battery,
+  or "plugged in" when it is full. Both come from `PowerTelemetryData` on the
+  AppleSmartBattery node and `IOPowerSources`; no root, no `powermetrics`.
 - **Terminate (终止)**: the first click arms the capsule and turns it red
   (`确认` / Confirm), the second click sends `SIGTERM`. Hold ⌥ on the second click to
   send `SIGKILL`. Nothing modal, and it falls back to idle by itself after three
-  seconds.
+  seconds. On an app row the signal goes to **every** process of that app — one
+  confirmation for the whole thing, not one per port. Open the group first if
+  you want to pick a single socket.
 - **Terminate all (全部终止)**: the same two-step, applied to every row on
-  screen — so with a filter active, to that project.
-- **How long each process has been up** sits at the end of the row (`1h2m`,
-  `4m`).
+  screen — so with a filter active, to that app.
+- **How long each process has been up** is in the row's tooltip and on the
+  opened single-socket rows (`1h2m`, `4m`).
 - **A global hot key** (gear icon or right-click → Settings) opens the panel
   from anywhere. The panel deliberately does **not** take keyboard focus: it
   never pulls you out of what you were typing. Settings also carries the
@@ -75,9 +96,11 @@ To start it at login: System Settings → General → Login Items → add PortBu
 | --- | --- |
 | Click the menu bar icon | Opens the panel |
 | Hot key from Settings | Same panel, from anywhere in macOS |
-| Popup in the header | Filter the list to one project or app |
+| Popup in the header | Filter the list to one app |
 | Click a row's name | Same filter, from the row itself; click it again to clear |
-| **终止 / Terminate** | Arms, second click sends `SIGTERM` |
+| Click the `▸ 4` in front of an app | Open it into one row per port; click again to fold |
+| ⇅ in the header | Order the rows: energy (default), uptime, memory, ports, name, port number — both ways |
+| **终止 / Terminate** | Arms, second click sends `SIGTERM` to the app / row |
 | ⌥ + second click | Sends `SIGKILL` instead |
 | **全部终止 / Terminate all** | Arms, second click terminates every row on screen |
 | Click a port number | Copies `http://localhost:<port>` |
@@ -95,6 +118,8 @@ PortBuddy                        start the menu bar app
 PortBuddy --json                 one JSON object per listening socket
 PortBuddy --kill 3000            terminate whatever listens on :3000
 PortBuddy --kill 3000 --force    send SIGKILL instead of SIGTERM
+PortBuddy --kill-group "Google Chrome"   terminate every process of one app
+PortBuddy --kill-group "Google Chrome" --dry-run   list them instead
 PortBuddy --kill-all --dry-run   list what "terminate all" would hit
 PortBuddy --kill-all             terminate every process listed under "Mine"
 PortBuddy --version
@@ -104,8 +129,14 @@ PortBuddy --version
 reports sockets held by system daemons:
 
 ```json
-{"port":3000,"pid":40042,"name":"website","command":"python3.14","argv":"python3 -m http.server 3000","cwd":"/Users/me/demo/website","path":"/opt/homebrew/bin/python3.14","uid":501,"system":false,"hosts":["127.0.0.1"]}
+{"port":3000,"pid":40042,"name":"website","family":"website","command":"python3.14","argv":"python3 -m http.server 3000","cwd":"/Users/me/demo/website","path":"/opt/homebrew/bin/python3.14","uid":501,"system":false,"started":1795249369,"uptime":280,"memory":104857600,"cpu":12.4,"watts":1.83,"hosts":["127.0.0.1"]}
 ```
+
+`family` is the grouping key the panel uses (the project folder for a dev
+server, the app name otherwise); `memory` is resident bytes; `cpu` and `watts`
+are measured over a 0.4s window, because a rate needs two samples. `energy` is
+the hour-long figure the panel ranks by — a one-shot run has no history to
+subtract, so it prints 0 there and only the app fills it in.
 
 ## What it does not do
 
@@ -121,16 +152,30 @@ reports sockets held by system daemons:
 ## How it works
 
 - The socket table comes from `lsof -nP -iTCP -sTCP:LISTEN -Fpcun`; the command
-  line from `ps -o pid=,command=`; the executable path and working directory
-  from `proc_pidpath()` / `proc_pidinfo(PROC_PIDVNODEPATHINFO)`.
-- Rows are named from the app bundle (`…/Google Chrome.app/…` → `Google Chrome`),
-  else from the last folder of the working directory (`…/code/shop-web` →
-  `shop-web`), else from the binary name. Directories that say nothing —
-  home, `/`, temp — are skipped on purpose.
-- The filter groups rows by that name; the running time comes from
-  `proc_pidinfo(PROC_PIDTBSDINFO)` (start time of the process).
+  line from `ps -o pid=,command=`; the executable path, working directory,
+  start time, resident memory and cumulative CPU time from `proc_pidpath()` /
+  `proc_pidinfo(PROC_PIDVNODEPATHINFO / PROC_PIDTBSDINFO / PROC_PIDTASKINFO)`;
+  cumulative energy from `proc_pid_rusage(RUSAGE_INFO_V6)`.
+- The energy column is "newest minus oldest reading still inside the hour", so
+  it starts at zero when the app starts and fills up from there — the tooltip
+  says how much of the hour a row actually covers. Machine and battery figures
+  come from `PowerTelemetryData` (milliwatts, signed) and `IOPowerSources`.
+- CPU share and watts are differences between two scans, not totals: 2% means
+  2% of one core since the panel last refreshed. libproc counts CPU time in
+  mach absolute time units (24 MHz ticks on Apple silicon), so it is converted
+  with `mach_timebase_info` — reading it as nanoseconds makes a core-bound
+  process look like it uses 2% of a core.
+- Rows are named from the last folder of the working directory (`…/code/shop-web`
+  → `shop-web`), else from the app bundle (`…/Google Chrome.app/…` →
+  `Google Chrome`, with `… Helper` folded back into its app), else from the
+  binary name. Directories that say nothing — home, `/`, temp, and the inside of
+  the process's own `.app` — are skipped on purpose, so python servers from two
+  projects stay two rows instead of collapsing into `Python`.
+- The filter groups rows by that name; the running time comes from the start
+  time of the process.
 - Termination is `kill(pid, SIGTERM)` or `SIGKILL`, and only ever for processes
   you own that do not live under `/System`, `/usr/libexec`, `/usr/sbin`, `/usr/bin`.
+  A row signals each of its distinct pids once.
 
 ## Development
 
@@ -156,6 +201,13 @@ tested:
 # opens the popover, clicks the real terminate button twice, checks the socket is gone
 python3 -m http.server 8611 &
 ./build/PortBuddy.app/Contents/MacOS/PortBuddy --selftest-click 8611
+
+# two sockets of one app, one confirmation, both gone
+(cd /tmp/demo-app && python3 -m http.server 8611 &) ; (cd /tmp/demo-app && python3 -m http.server 8612 &)
+./build/PortBuddy.app/Contents/MacOS/PortBuddy --selftest-group demo-app
+
+# order the rows through the real menu, then check they came out in that order
+./build/PortBuddy.app/Contents/MacOS/PortBuddy --selftest-sort memory-desc
 ```
 
 The settings window and the hot key are on the same footing:
@@ -169,8 +221,8 @@ Screenshots come from the same door:
 
 ```
 ./build/PortBuddy.app/Contents/MacOS/PortBuddy --show --debug-frame /tmp/f.txt \
-    --appearance dark --arm 3000 --filter website
-# writes the popover's window id to /tmp/f.txt
+    --appearance dark --filter website --expand website --sort memory-desc --arm 3000
+# prints the popover's window id every 5s for 90s into /tmp/f.txt
 screencapture -x -l <window-id> panel.png
 ```
 
